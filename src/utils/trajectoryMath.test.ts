@@ -1,25 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  lonLatToSvg,
   calculateHistoricalRouteKm,
   calculateCumulativeDistance,
-  interpolateAlongWaypoints,
   filterStops,
   filterLiteraryWorks,
-  DEFAULT_SONG_MAP_BOUNDS,
 } from './trajectoryMath';
 import { SU_SHI_STOPS } from '../data/suShiChronicle';
-
-test('lonLatToSvg projects Meizhou west/south of Kaifeng within bounds', () => {
-  const [meizhouX, meizhouY] = lonLatToSvg(103.848, 30.075);
-  const [kaifengX, kaifengY] = lonLatToSvg(114.307, 34.797);
-
-  assert.ok(meizhouX > 0 && meizhouX < DEFAULT_SONG_MAP_BOUNDS.width);
-  assert.ok(meizhouY > 0 && meizhouY < DEFAULT_SONG_MAP_BOUNDS.height);
-  assert.ok(meizhouX < kaifengX, 'Meizhou should be west (smaller X) of Kaifeng');
-  assert.ok(meizhouY > kaifengY, 'Meizhou should be south (larger Y) of Kaifeng');
-});
 
 test('calculateHistoricalRouteKm computes positive distance between Meizhou and Kaifeng', () => {
   const distKm = calculateHistoricalRouteKm([103.848, 30.075], [114.307, 34.797]);
@@ -39,16 +26,6 @@ test('calculateCumulativeDistance accumulates over 20,000 km across all 20 life 
   assert.equal(fullLifeStats.totalSongLi, fullLifeStats.totalKm * 2);
 });
 
-test('interpolateAlongWaypoints accurately interpolates start, midpoint, and end', () => {
-  const waypoints: [number, number][] = [
-    [100, 30],
-    [110, 30],
-    [110, 40],
-  ];
-  assert.deepEqual(interpolateAlongWaypoints(waypoints, 0), [100, 30]);
-  assert.deepEqual(interpolateAlongWaypoints(waypoints, 0.5), [110, 30]);
-  assert.deepEqual(interpolateAlongWaypoints(waypoints, 1), [110, 40]);
-});
 
 test('filterStops filters by phase and search keyword', () => {
   const huangzhouStops = filterStops(SU_SHI_STOPS, 'huangzhou');
@@ -83,7 +60,7 @@ test('getPointAlongSvgPath and getPartialSvgPath move dot and line tip together 
   const {
     getPointAlongSvgPath,
     getPartialSvgPath,
-    interpolateReliefCoord,
+    getTravelerStateOnReliefMap,
   } = await import('./trajectoryMath');
   const { CURVED_TRAJECTORY_ARCS, STOP_RELIEF_COORDS } = await import(
     '../data/reliefMapLayout'
@@ -129,10 +106,10 @@ test('getPointAlongSvgPath and getPartialSvgPath move dot and line tip together 
     assert.equal(tipY, pt.y, `Partial path tip Y at t=${t} must match dot Y`);
   }
 
-  // 4. Verify interpolateReliefCoord evaluates along the active stop's curved arc
-  const [ix, iy] = interpolateReliefCoord(STOP_RELIEF_COORDS, 1, 0.5);
-  assert.equal(ix, midCurve.x);
-  assert.equal(iy, midCurve.y);
+  // 4. Verify getTravelerStateOnReliefMap evaluates along the active stop's curved arc
+  const travelerMid = getTravelerStateOnReliefMap(1, 0.5);
+  assert.equal(travelerMid.x, midCurve.x);
+  assert.equal(travelerMid.y, midCurve.y);
 });
 
 test('every stop 0..19 highlights strictly one destination city when stopped and zero cities while in transit', async () => {
@@ -195,5 +172,207 @@ test('every stop 0..19 highlights strictly one destination city when stopped and
       assert.equal(activeCities[0].name, '常州');
     }
   }
+});
+
+test('all 19 legs trace authentic multi-waypoint Northern Song post-roads and waterways derived from NORTHERN_SONG_POSTAL_NODES and NORTHERN_SONG_POSTAL_NETWORK', async () => {
+  const {
+    NORTHERN_SONG_POSTAL_NODES,
+    NORTHERN_SONG_POSTAL_NETWORK,
+    CURVED_TRAJECTORY_ARCS,
+    HISTORICAL_POST_WAYPOINTS,
+    getActiveWaypointNameOnLeg,
+  } = await import('../data/reliefMapLayout');
+  const { getPointAlongSvgPath, getPartialSvgPath } = await import(
+    './trajectoryMath'
+  );
+
+  // Verify the canonical Northern Song postal road & waterway coordinate dictionary and trunk corridors
+  const postalNodeKeys = Object.keys(NORTHERN_SONG_POSTAL_NODES);
+  assert.ok(
+    postalNodeKeys.length >= 100,
+    `Expected at least 100 Northern Song postal & waterway coordinate nodes, got ${postalNodeKeys.length}`
+  );
+  assert.equal(
+    NORTHERN_SONG_POSTAL_NETWORK.length,
+    13,
+    'Expected 13 major Northern Song postal road and canal trunk corridors'
+  );
+  for (const trunk of NORTHERN_SONG_POSTAL_NETWORK) {
+    assert.ok(trunk.nodeIds.length >= 5, `Trunk ${trunk.id} must have >= 5 nodes`);
+    assert.equal(trunk.coordinates.length, trunk.nodeIds.length);
+    assert.ok(trunk.d.startsWith('M '), `Trunk ${trunk.id} must have a valid SVG path d`);
+  }
+
+  assert.equal(CURVED_TRAJECTORY_ARCS.length, 19);
+  assert.ok(HISTORICAL_POST_WAYPOINTS.length >= 25);
+
+  for (const arc of CURVED_TRAJECTORY_ARCS) {
+    assert.ok(
+      arc.postalNodeIds.length >= 5,
+      `Leg ${arc.id} should trace at least 5 postal network nodes, got ${arc.postalNodeIds.length}`
+    );
+    assert.equal(
+      arc.waypoints.length,
+      arc.postalNodeIds.length,
+      `Leg ${arc.id} waypoints must be 1:1 derived from postalNodeIds`
+    );
+    assert.equal(
+      arc.waypoints.length,
+      arc.waypointNames.length,
+      `Leg ${arc.id} waypoints and waypointNames length must match`
+    );
+    for (const nodeId of arc.postalNodeIds) {
+      assert.ok(
+        NORTHERN_SONG_POSTAL_NODES[nodeId],
+        `Leg ${arc.id} references unknown postal node ID: ${nodeId}`
+      );
+    }
+    assert.ok(arc.corridorName.length > 4);
+    assert.ok(arc.routeDescription.length > 10);
+
+    // Verify partial path tip matches dot across multi-segment post-road spline
+    for (const t of [0.2, 0.5, 0.8]) {
+      const pt = getPointAlongSvgPath(arc.d, t);
+      const partial = getPartialSvgPath(arc.d, t);
+      const nums = partial.match(/-?\d+(?:\.\d+)?/g)?.map(Number) || [];
+      assert.equal(nums[nums.length - 2], pt.x);
+      assert.equal(nums[nums.length - 1], pt.y);
+    }
+  }
+
+  // Verify real-time transit waypoint lookup returns intermediate post-stations in transit and null at endpoints
+  assert.equal(getActiveWaypointNameOnLeg(1, 0), null);
+  assert.equal(getActiveWaypointNameOnLeg(1, 1), null);
+  const leg1MidStation = getActiveWaypointNameOnLeg(1, 0.5);
+  assert.ok(
+    ['凤翔', '扶风驿', '武功驿', '京兆府', '潼关', '大散关'].includes(
+      leg1MidStation || ''
+    ),
+    `Expected Guanzhong/Qinling station at mid-leg 1, got ${leg1MidStation}`
+  );
+
+  const leg16SouthStation = getActiveWaypointNameOnLeg(16, 0.72);
+  assert.ok(
+    [
+      '洪州',
+      '丰城',
+      '樟树镇',
+      '吉州',
+      '泰和',
+      '万安惶恐滩',
+      '虔州',
+      '南安军',
+      '大庾岭梅关',
+      '南雄州',
+      '韶州',
+    ].includes(leg16SouthStation || ''),
+    `Expected Jiangxi/Meiguan station on leg 16, got ${leg16SouthStation}`
+  );
+
+  // Verify clicking Ruzhou (primaryStopIndex = 10, Stop 11) animates a route that explicitly passes through Ruzhou [528, 520]
+  const { RELIEF_MAP_CITIES } = await import('../data/reliefMapLayout');
+  const ruzhouCity = RELIEF_MAP_CITIES.find((c) => c.id === 'ruzhou');
+  assert.ok(ruzhouCity, 'Ruzhou city hub must exist');
+  assert.equal(ruzhouCity.primaryStopIndex, 10);
+  const stop11Arc = CURVED_TRAJECTORY_ARCS.find(
+    (a) => a.toStopIndex === ruzhouCity.primaryStopIndex
+  );
+  assert.ok(stop11Arc, 'Stop 11 arc must exist');
+  assert.ok(
+    stop11Arc.postalNodeIds.includes('ruzhou'),
+    'Stop 11 route must include ruzhou in postalNodeIds'
+  );
+  assert.ok(
+    stop11Arc.waypoints.some(
+      ([wx, wy]) => wx === ruzhouCity.x && wy === ruzhouCity.y
+    ),
+    `Stop 11 route must pass through exact Ruzhou coordinates [${ruzhouCity.x}, ${ruzhouCity.y}]`
+  );
+});
+
+test('getCityAssociatedRoutes and getNextStopIndexForCityClick support multi-route city cycling and role classification (Scheme A + Scheme B)', async () => {
+  const {
+    getCityAssociatedRoutes,
+    getNextStopIndexForCityClick,
+  } = await import('../data/reliefMapLayout');
+
+  // 1. Jingzhou has 2 routes: Stop 3 (index 2, 抵达此地) and Stop 4 (index 3, 由此出发)
+  const jingzhouRoutes = getCityAssociatedRoutes('jingzhou');
+  assert.equal(jingzhouRoutes.length, 2);
+  assert.equal(jingzhouRoutes[0].stopIndex, 2);
+  assert.equal(jingzhouRoutes[0].role, '抵达此地');
+  assert.equal(jingzhouRoutes[1].stopIndex, 3);
+  assert.equal(jingzhouRoutes[1].role, '由此出发');
+
+  // Clicking Jingzhou from default stop 9 (Huangzhou) selects index 2 (Stop 3: arrival)
+  const click1 = getNextStopIndexForCityClick('jingzhou', 9, null);
+  assert.equal(click1, 2);
+
+  // Clicking Jingzhou a second time while focused cycles to index 3 (Stop 4: departure)
+  const click2 = getNextStopIndexForCityClick('jingzhou', click1, 'jingzhou');
+  assert.equal(click2, 3);
+
+  // Clicking Jingzhou a third time wraps back to index 2 (Stop 3: arrival)
+  const click3 = getNextStopIndexForCityClick('jingzhou', click2, 'jingzhou');
+  assert.equal(click3, 2);
+
+  // 2. Ruzhou has 2 transit routes: Stop 11 (index 10) and Stop 17 (index 16)
+  const ruzhouRoutes = getCityAssociatedRoutes('ruzhou');
+  assert.equal(ruzhouRoutes.length, 2);
+  assert.equal(ruzhouRoutes[0].stopIndex, 10);
+  assert.equal(ruzhouRoutes[1].stopIndex, 16);
+
+  // 3. Hangzhou has 4 arrival/departure routes (Stop 6, 7, 14, 15 -> indices 5, 6, 13, 14)
+  const hangzhouRoutes = getCityAssociatedRoutes('hangzhou');
+  assert.equal(hangzhouRoutes.length, 4);
+  assert.deepEqual(
+    hangzhouRoutes.map((r) => [r.stopIndex, r.role]),
+    [
+      [5, '抵达此地'],
+      [6, '由此出发'],
+      [13, '抵达此地'],
+      [14, '由此出发'],
+    ]
+  );
+});
+
+test('clampMapPanForZoom prevents dragging into blank margins at 1x and enforces strict zoomed bounds', async () => {
+  const { clampMapPanForZoom } = await import('./trajectoryMath');
+
+  // At 1x zoom on a 800x720 desktop container, the entire 900x1200 map fits -> pan must clamp to (0, 0)
+  const at1x = clampMapPanForZoom(
+    { x: -400, y: -350 },
+    {
+      zoom: 1,
+      containerWidth: 800,
+      containerHeight: 720,
+      viewBoxWidth: 1130,
+      viewBoxHeight: 1220,
+      contentWidth: 900,
+      contentHeight: 1200,
+    }
+  );
+  assert.equal(at1x.x, 0);
+  assert.equal(at1x.y, 0);
+  assert.equal(at1x.maxPanX, 0);
+  assert.equal(at1x.maxPanY, 0);
+
+  // At 2.0x zoom, vertical and horizontal panning unlock strictly up to the zoomed map edges
+  const at2x = clampMapPanForZoom(
+    { x: -999, y: 999 },
+    {
+      zoom: 2.0,
+      containerWidth: 800,
+      containerHeight: 720,
+      viewBoxWidth: 1130,
+      viewBoxHeight: 1220,
+      contentWidth: 900,
+      contentHeight: 1200,
+    }
+  );
+  assert.ok(at2x.maxPanX > 150 && at2x.maxPanX < 300);
+  assert.ok(at2x.maxPanY > 500 && at2x.maxPanY < 650);
+  assert.equal(at2x.x, -at2x.maxPanX);
+  assert.equal(at2x.y, at2x.maxPanY);
 });
 

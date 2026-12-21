@@ -15,6 +15,8 @@ import { TrajectoryStop } from '../data/suShiChronicle';
 import {
   THREE_PERIOD_LEGEND,
   RELIEF_MAP_CITIES,
+  NORTHERN_SONG_POSTAL_NETWORK,
+  HISTORICAL_POST_WAYPOINTS,
   CURVED_TRAJECTORY_ARCS,
   getActiveTargetCityId,
 } from '../data/reliefMapLayout';
@@ -116,6 +118,9 @@ export const TheaterVideoStudio: React.FC<TheaterVideoStudioProps> = ({
   const recordedChunksRef = useRef<Blob[]>([]);
 
   const activeStop = stops[activeStopIndex] || stops[0];
+  const activeArc =
+    CURVED_TRAJECTORY_ARCS.find((a) => a.toStopIndex === activeStopIndex) ??
+    null;
   const stats =
     activeStopIndex <= 0
       ? calculateCumulativeDistance(stops, 0, 0)
@@ -169,16 +174,17 @@ export const TheaterVideoStudio: React.FC<TheaterVideoStudioProps> = ({
 
     // Draw Top-Left Map Title & Legend inside the 900x1200 space
     ctx.fillStyle = '#1E6F56';
-    ctx.font = 'bold 52px "Noto Serif SC", serif';
+    ctx.font = 'bold 50px "Noto Serif SC", serif';
     ctx.fillText('苏东坡人生轨迹', 36, 76);
-    ctx.fillText('示意图', 36, 138);
+    ctx.font = 'bold 42px "Noto Serif SC", serif';
+    ctx.fillText('北宋驿道水路图', 36, 134);
 
     ctx.fillStyle = '#1C1917';
     ctx.font = '600 15px "Noto Serif SC", serif';
-    ctx.fillText('线路说明', 40, 174);
+    ctx.fillText('线路与驿道说明', 40, 170);
 
     THREE_PERIOD_LEGEND.forEach((item, idx) => {
-      const ly = 190 + idx * 26;
+      const ly = 186 + idx * 25;
       ctx.fillStyle = '#F7F8F6';
       ctx.strokeStyle = '#57534E';
       ctx.lineWidth = 1;
@@ -197,7 +203,25 @@ export const TheaterVideoStudio: React.FC<TheaterVideoStudioProps> = ({
       ctx.fillText(item.label, 92, ly + 13);
     });
 
-    // Draw Curved Bézier Trajectory Arcs (synchronized with legProgress)
+    // Draw Underlying Northern Song Postal Road & Canal Trunk Network
+    NORTHERN_SONG_POSTAL_NETWORK.forEach((trunk) => {
+      const isWater =
+        trunk.routeType === '漕运水道' ||
+        trunk.routeType === '江海航路';
+      const trunkPath = new Path2D(trunk.d);
+      ctx.save();
+      ctx.strokeStyle = isWater
+        ? 'rgba(37, 99, 138, 0.36)'
+        : 'rgba(120, 53, 15, 0.36)';
+      ctx.lineWidth = 1.3;
+      ctx.setLineDash(isWater ? [5, 3] : [2.5, 2.5]);
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      ctx.stroke(trunkPath);
+      ctx.restore();
+    });
+
+    // Draw Authentic Post-Road & Waterway Trajectory Arcs (synchronized with legProgress)
     CURVED_TRAJECTORY_ARCS.forEach((arc) => {
       const isPreviousCompleted = arc.toStopIndex < activeStopIndex;
       const isCurrentLeg = arc.toStopIndex === activeStopIndex;
@@ -208,7 +232,6 @@ export const TheaterVideoStudio: React.FC<TheaterVideoStudioProps> = ({
       const isFuture = arc.toStopIndex > activeStopIndex;
       const periodMeta = THREE_PERIOD_LEGEND.find((p) => p.id === arc.period)!;
 
-      // During active playback, only draw arcs up to the current growing leg
       if (isFuture && isPlaying) {
         return;
       }
@@ -219,10 +242,13 @@ export const TheaterVideoStudio: React.FC<TheaterVideoStudioProps> = ({
           : arc.d;
 
       const path2d = new Path2D(activePartialD);
-      if (isInTransitLeg) {
-        ctx.strokeStyle = 'rgba(254, 243, 199, 0.85)';
-        ctx.lineWidth = 6.5;
+      if (isInTransitLeg || isCompleted) {
+        ctx.strokeStyle = isInTransitLeg
+          ? 'rgba(254, 243, 199, 0.88)'
+          : 'rgba(245, 232, 199, 0.52)';
+        ctx.lineWidth = isInTransitLeg ? 6.5 : 4.2;
         ctx.lineCap = 'round';
+        ctx.lineJoin = 'round';
         ctx.stroke(path2d);
       }
 
@@ -236,6 +262,7 @@ export const TheaterVideoStudio: React.FC<TheaterVideoStudioProps> = ({
           ctx.setLineDash([]);
         }
         ctx.lineCap = 'round';
+        ctx.lineJoin = 'round';
         ctx.stroke(path2d);
         ctx.setLineDash([]);
 
@@ -260,6 +287,31 @@ export const TheaterVideoStudio: React.FC<TheaterVideoStudioProps> = ({
         }
         ctx.globalAlpha = 1;
       }
+    });
+
+    // Draw Intermediate Historical Post-Stations & Passes (驿道关津)
+    HISTORICAL_POST_WAYPOINTS.forEach((wp) => {
+      const isOnActiveLeg = wp.legIndices.includes(activeStopIndex);
+      const isOnCompletedLeg = wp.legIndices.some(
+        (idx) => idx <= activeStopIndex
+      );
+      if (!isOnCompletedLeg && isPlaying) return;
+
+      const r = isOnActiveLeg ? 4.8 : 3.6;
+      ctx.save();
+      ctx.translate(wp.x, wp.y);
+      ctx.beginPath();
+      ctx.moveTo(0, -r);
+      ctx.lineTo(r, 0);
+      ctx.lineTo(0, r);
+      ctx.lineTo(-r, 0);
+      ctx.closePath();
+      ctx.fillStyle = isOnActiveLeg ? '#FEF3C7' : '#FAF5E8';
+      ctx.fill();
+      ctx.strokeStyle = isOnActiveLeg ? '#9A3412' : '#57534E';
+      ctx.lineWidth = isOnActiveLeg ? 1.8 : 1.2;
+      ctx.stroke();
+      ctx.restore();
     });
 
     const travelerState = getTravelerStateOnReliefMap(
@@ -369,22 +421,32 @@ export const TheaterVideoStudio: React.FC<TheaterVideoStudioProps> = ({
 
     // Stop Title
     ctx.fillStyle = theme.textMain;
-    ctx.font = 'bold 26px "Noto Serif SC", serif';
-    ctx.fillText(activeStop.songName, panelX + 26, panelY + 80);
+    ctx.font = 'bold 25px "Noto Serif SC", serif';
+    ctx.fillText(activeStop.songName, panelX + 26, panelY + 78);
 
     ctx.fillStyle = theme.textSub;
-    ctx.font = '14px "Noto Serif SC", serif';
+    ctx.font = '13.5px "Noto Serif SC", serif';
     ctx.fillText(
       `今${activeStop.modernName} · ${activeStop.officialTitle}`,
       panelX + 26,
-      panelY + 108
+      panelY + 104
     );
+
+    if (activeArc) {
+      ctx.fillStyle = '#9A3412';
+      ctx.font = '600 12.5px "Noto Serif SC", serif';
+      ctx.fillText(
+        `驿道水路：${activeArc.corridorName}`,
+        panelX + 26,
+        panelY + 126
+      );
+    }
 
     // Divider line
     ctx.strokeStyle = theme.cardBorder;
     ctx.beginPath();
-    ctx.moveTo(panelX + 26, panelY + 126);
-    ctx.lineTo(panelX + panelW - 26, panelY + 126);
+    ctx.moveTo(panelX + 26, panelY + 140);
+    ctx.lineTo(panelX + panelW - 26, panelY + 140);
     ctx.stroke();
 
     // Wrapped Narrative Text helper
@@ -429,39 +491,39 @@ export const TheaterVideoStudio: React.FC<TheaterVideoStudioProps> = ({
     let nextY = drawWrappedText(
       activeStop.summary,
       panelX + 26,
-      panelY + 154,
+      panelY + 166,
       panelW - 52,
-      24,
-      '14px "Noto Serif SC", serif',
+      23,
+      '13.5px "Noto Serif SC", serif',
       theme.textMain
     );
 
     // Poem Showcase Box
     if (primaryWork) {
-      nextY += 18;
+      nextY += 14;
       ctx.strokeStyle = theme.cardBorder;
       ctx.beginPath();
       ctx.moveTo(panelX + 26, nextY);
       ctx.lineTo(panelX + panelW - 26, nextY);
       ctx.stroke();
 
-      nextY += 28;
+      nextY += 26;
       ctx.fillStyle = theme.accent;
-      ctx.font = 'bold 17px "Noto Serif SC", serif';
+      ctx.font = 'bold 16.5px "Noto Serif SC", serif';
       ctx.fillText(
         `《${primaryWork.title}》 · ${primaryWork.year}`,
         panelX + 26,
         nextY
       );
 
-      nextY += 28;
+      nextY += 26;
       nextY = drawWrappedText(
         primaryWork.fullText,
         panelX + 26,
         nextY,
         panelW - 52,
-        25,
-        '15px "Noto Serif SC", serif',
+        24,
+        '14.5px "Noto Serif SC", serif',
         theme.textMain
       );
     }
@@ -480,9 +542,11 @@ export const TheaterVideoStudio: React.FC<TheaterVideoStudioProps> = ({
     legProgress,
     themeId,
     activeStop,
+    activeArc,
     primaryWork,
     stats,
     bgLoaded,
+    isPlaying,
   ]);
 
   // Export High-Resolution PNG Poster
@@ -557,7 +621,7 @@ export const TheaterVideoStudio: React.FC<TheaterVideoStudioProps> = ({
             东坡行旅 · 沉浸式动图与纪录片展映台
           </h2>
           <p className="text-xs text-[#57534E] mt-0.5">
-            融合高精度北宋地形浮雕底图、三期彩色弧线与诗词吟诵画卷，支持在线连播、一键录制导出动态视频（.webm）或高清海报（.png）。
+            融合高精度北宋地形浮雕底图、真实官驿道与漕运航路、诗词吟诵画卷，支持在线连播、一键录制导出动态视频（.webm）或高清海报（.png）。
           </p>
         </div>
 

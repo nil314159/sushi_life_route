@@ -1,6 +1,11 @@
 import { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import { SU_SHI_STOPS, LifePhaseId } from './data/suShiChronicle';
-import { CURVED_TRAJECTORY_ARCS } from './data/reliefMapLayout';
+import {
+  CURVED_TRAJECTORY_ARCS,
+  RELIEF_MAP_CITIES,
+  STOP_TARGET_CITY_ID,
+  getCityAssociatedRoutes,
+} from './data/reliefMapLayout';
 import {
   calculateCumulativeDistance,
   calculateLegDistanceKm,
@@ -37,11 +42,10 @@ export default function App() {
   const [isLooping, setIsLooping] = useState<boolean>(true);
   const [isAudioEnabled, setIsAudioEnabled] = useState<boolean>(false);
   const [selectedPhase, setSelectedPhase] = useState<LifePhaseId | 'all'>('all');
+  const [focusedCityId, setFocusedCityId] = useState<string | null>(null);
+  const [isInspectorOpen, setIsInspectorOpen] = useState<boolean>(false);
 
   const [mapLayers, setMapLayers] = useState<MapLayerState>({
-    showRegimes: true,
-    showRivers: true,
-    showCircuits: true,
     showModernNames: false,
     showFullTrajectory: true,
     cameraFollow: false,
@@ -170,14 +174,41 @@ export default function App() {
     [activeStopIndex, legProgress]
   );
 
-  const fullLifeStats = useMemo(
-    () => calculateCumulativeDistance(SU_SHI_STOPS, SU_SHI_STOPS.length - 1, 0),
-    []
-  );
-
   const currentLegKm = useMemo(
     () => (prevStop ? calculateLegDistanceKm(prevStop, activeStop) : 0),
     [prevStop, activeStop]
+  );
+
+  // Resolve active city hub & its associated multi-route list for Scheme A + B
+  const inspectedCityId = useMemo(() => {
+    if (focusedCityId) {
+      const routes = getCityAssociatedRoutes(focusedCityId);
+      if (routes.some((r) => r.stopIndex === activeStopIndex)) {
+        return focusedCityId;
+      }
+    }
+    return STOP_TARGET_CITY_ID[activeStopIndex] || 'huangzhou';
+  }, [focusedCityId, activeStopIndex]);
+
+  const inspectedCity = useMemo(
+    () =>
+      RELIEF_MAP_CITIES.find((c) => c.id === inspectedCityId) ||
+      RELIEF_MAP_CITIES[0],
+    [inspectedCityId]
+  );
+
+  const inspectedCityRoutes = useMemo(
+    () => getCityAssociatedRoutes(inspectedCity.id),
+    [inspectedCity.id]
+  );
+
+  const activeCityRouteIndex = useMemo(
+    () =>
+      Math.max(
+        0,
+        inspectedCityRoutes.findIndex((r) => r.stopIndex === activeStopIndex)
+      ),
+    [inspectedCityRoutes, activeStopIndex]
   );
 
   const handleSelectStop = useCallback((index: number) => {
@@ -194,8 +225,29 @@ export default function App() {
     guqinAudio.playPluck(clamped);
   }, []);
 
+  const handleSelectCityRoute = useCallback(
+    (cityId: string, stopIndex: number) => {
+      setFocusedCityId(cityId);
+      handleSelectStop(stopIndex);
+    },
+    [handleSelectStop]
+  );
+
+  const handleCycleCityRoute = useCallback(() => {
+    if (inspectedCityRoutes.length <= 1) return;
+    const nextIdx = (activeCityRouteIndex + 1) % inspectedCityRoutes.length;
+    setFocusedCityId(inspectedCity.id);
+    handleSelectStop(inspectedCityRoutes[nextIdx].stopIndex);
+  }, [
+    inspectedCity.id,
+    inspectedCityRoutes,
+    activeCityRouteIndex,
+    handleSelectStop,
+  ]);
+
   const handleTogglePlay = useCallback(() => {
     setIsStepAnimating(false);
+    setFocusedCityId(null);
     setIsPlaying((prev) => {
       const next = !prev;
       if (next) {
@@ -222,6 +274,7 @@ export default function App() {
 
   const handleStartFromBeginning = useCallback(() => {
     setIsStepAnimating(false);
+    setFocusedCityId(null);
     if (isPlaying) {
       setIsPlaying(false);
     } else {
@@ -235,6 +288,7 @@ export default function App() {
 
   const handlePrevStop = useCallback(() => {
     setIsPlaying(false);
+    setFocusedCityId(null);
     animRef.current.dwellMs = 0;
     const prevIdx = Math.max(0, activeStopIndex - 1);
     setActiveStopIndex(prevIdx);
@@ -249,6 +303,7 @@ export default function App() {
 
   const handleNextStop = useCallback(() => {
     setIsPlaying(false);
+    setFocusedCityId(null);
     animRef.current.dwellMs = 0;
     const nextIdx =
       activeStopIndex >= SU_SHI_STOPS.length - 1
@@ -264,6 +319,7 @@ export default function App() {
   const handleReset = useCallback(() => {
     setIsPlaying(false);
     setIsStepAnimating(false);
+    setFocusedCityId(null);
     animRef.current = { stopIndex: 0, progress: 1, dwellMs: 0 };
     setActiveStopIndex(0);
     setLegProgress(1);
@@ -284,6 +340,7 @@ export default function App() {
   const handleJumpToMapStop = useCallback((index: number) => {
     const clamped = Math.max(0, Math.min(SU_SHI_STOPS.length - 1, index));
     animRef.current.dwellMs = 0;
+    setFocusedCityId(null);
     setActiveStopIndex(clamped);
     if (clamped === 0) {
       setLegProgress(1);
@@ -302,7 +359,7 @@ export default function App() {
       className="min-h-screen flex flex-col bg-[#F7F3EA] text-[#1C1917]"
     >
       {/* Top Bar Contract: Strictly 1 row, 3 zones separated by gap-8 */}
-      <header className="flex items-center justify-between gap-8 px-6 py-3.5 bg-[#FBF9F5] border-b border-[#D6CBB8]">
+      <header className="flex items-center justify-between gap-8 px-6 py-3 bg-[#FBF9F5] border-b border-[#D6CBB8] shrink-0">
         {/* Zone 1: Single text element wordmark */}
         <a
           href="#top"
@@ -371,140 +428,148 @@ export default function App() {
           <button
             type="button"
             onClick={handleStartFromBeginning}
-            className="px-4 py-2 text-xs font-medium text-[#F7F3EA] bg-[#9A3412] hover:bg-[#7F1D1D] rounded-md transition-colors whitespace-nowrap shrink-0"
+            className="px-4 py-1.5 text-xs font-medium text-[#F7F3EA] bg-[#9A3412] hover:bg-[#7F1D1D] rounded-md transition-colors whitespace-nowrap shrink-0"
           >
             {isPlaying ? '暂停推演行迹' : '从头推演行迹'}
           </button>
         </div>
       </header>
 
-      {/* Editorial Curatorial Ribbon */}
-      <div className="px-6 py-3 bg-[#EFE8D8] border-b border-[#D6CBB8]">
-        <div className="max-w-[1440px] mx-auto flex flex-wrap items-center justify-between gap-3 text-xs text-[#57534E]">
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="font-serif font-semibold text-[#1C1917]">
-              北宋元丰九域生平轨躅志（1037–1101）
-            </span>
-            <span aria-hidden="true">·</span>
-            <span>
-              以北宋真实政区路份、庆历黄河故道与汴河漕运水系为底图，考据苏子瞻六十六载宦海行迹
-            </span>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2 font-mono tabular-nums text-[#44403C]">
-            <span>20 历史驿站</span>
-            <span aria-hidden="true">·</span>
-            <span>总计 {fullLifeStats.totalSongLi.toLocaleString()} 宋里（{fullLifeStats.totalKm.toLocaleString()} km）</span>
-            <span aria-hidden="true">·</span>
-            <span>黄州 · 惠州 · 儋州</span>
-          </div>
-        </div>
-      </div>
-
       {/* Main Content Workspace */}
-      <main className="flex-1 max-w-[1440px] w-full mx-auto px-6 py-5">
-        {activeTab === 'map' && (
-          <div className="space-y-5">
-            {/* Two-Zone Sandbox Layout: Left Interactive Map Stage (8 cols) + Right Stop Inspector (4 cols) */}
-            <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
-              <div className="lg:col-span-8 flex flex-col space-y-4">
-                <div>
-                  <NorthernSongMap
-                    stops={SU_SHI_STOPS}
-                    activeStopIndex={activeStopIndex}
-                    legProgress={legProgress}
-                    isPlaying={isPlaying}
-                    selectedPhase={selectedPhase}
-                    layers={mapLayers}
-                    onSelectStop={handleSelectStop}
-                    onToggleLayer={handleToggleMapLayer}
-                  />
-                </div>
-
-                {/* Timeline & Animation Controller directly beneath map */}
-                <TimelineController
+      {activeTab === 'map' ? (
+        <main className="flex-1 max-w-[1440px] w-full mx-auto px-5 py-3 flex flex-col">
+          {/* Museum Folio Layout: Balanced 7:5 Split (Seamless Scroll Plate + Generous Curatorial Folio), or Centered Hanging-Scroll Gallery View */}
+          <div
+            className={
+              isInspectorOpen
+                ? 'grid grid-cols-1 lg:grid-cols-12 gap-4 flex-1 items-stretch'
+                : 'flex flex-col flex-1 items-center'
+            }
+          >
+            <div
+              className={`${
+                isInspectorOpen
+                  ? 'lg:col-span-7'
+                  : 'w-full max-w-[820px]'
+              } flex flex-col gap-2.5 lg:h-[calc(100vh-76px)] lg:min-h-[540px]`}
+            >
+              <div className="flex-1 min-h-0">
+                <NorthernSongMap
                   stops={SU_SHI_STOPS}
                   activeStopIndex={activeStopIndex}
                   legProgress={legProgress}
                   isPlaying={isPlaying}
-                  playbackSpeed={playbackSpeed}
-                  isLooping={isLooping}
-                  isAudioEnabled={isAudioEnabled}
-                  selectedPhase={selectedPhase}
-                  cumulativeKm={cumulativeStats.totalKm}
-                  cumulativeSongLi={cumulativeStats.totalSongLi}
-                  onTogglePlay={handleTogglePlay}
+                  layers={mapLayers}
+                  focusedCityId={focusedCityId}
+                  inspectedCity={inspectedCity}
+                  inspectedCityRoutes={inspectedCityRoutes}
+                  activeCityRouteIndex={activeCityRouteIndex}
+                  isInspectorOpen={isInspectorOpen}
                   onSelectStop={handleSelectStop}
-                  onPrevStop={handlePrevStop}
-                  onNextStop={handleNextStop}
-                  onReset={handleReset}
-                  onChangeSpeed={setPlaybackSpeed}
-                  onToggleLoop={() => setIsLooping((l) => !l)}
-                  onToggleAudio={handleToggleAudio}
-                  onSelectPhase={setSelectedPhase}
+                  onFocusCity={setFocusedCityId}
+                  onCycleCityRoute={handleCycleCityRoute}
+                  onToggleLayer={handleToggleMapLayer}
+                  onToggleInspector={() => setIsInspectorOpen((v) => !v)}
                 />
               </div>
 
-              {/* Right Column: Detailed Historical & Poetic Inspector */}
-              <div className="lg:col-span-4 flex flex-col">
+              {/* Compact Single-Row Transport Bar Directly Below Map */}
+              <TimelineController
+                stops={SU_SHI_STOPS}
+                activeStopIndex={activeStopIndex}
+                legProgress={legProgress}
+                isPlaying={isPlaying}
+                playbackSpeed={playbackSpeed}
+                isLooping={isLooping}
+                isAudioEnabled={isAudioEnabled}
+                cumulativeSongLi={cumulativeStats.totalSongLi}
+                onTogglePlay={handleTogglePlay}
+                onSelectStop={(idx) => {
+                  setFocusedCityId(null);
+                  handleSelectStop(idx);
+                }}
+                onPrevStop={handlePrevStop}
+                onNextStop={handleNextStop}
+                onReset={handleReset}
+                onChangeSpeed={setPlaybackSpeed}
+                onToggleLoop={() => setIsLooping((l) => !l)}
+                onToggleAudio={handleToggleAudio}
+              />
+            </div>
+
+            {/* Right Curatorial Folio: Spacious Multi-Route City Switcher & Historical Reading Column */}
+            {isInspectorOpen && (
+              <div className="lg:col-span-5 lg:h-[calc(100vh-76px)] lg:min-h-[540px]">
                 <StopDetailInspector
+                  stops={SU_SHI_STOPS}
                   stop={activeStop}
                   prevStop={prevStop}
+                  activeStopIndex={activeStopIndex}
+                  legProgress={legProgress}
                   legDistanceKm={currentLegKm}
                   totalStops={SU_SHI_STOPS.length}
+                  inspectedCity={inspectedCity}
+                  inspectedCityRoutes={inspectedCityRoutes}
+                  activeCityRouteIndex={activeCityRouteIndex}
+                  onSelectCityRoute={handleSelectCityRoute}
+                  onCycleCityRoute={handleCycleCityRoute}
                 />
               </div>
-            </div>
+            )}
           </div>
-        )}
+        </main>
+      ) : (
+        <>
+          <main className="flex-1 max-w-[1440px] w-full mx-auto px-6 py-5">
+            {activeTab === 'theater' && (
+              <TheaterVideoStudio
+                stops={SU_SHI_STOPS}
+                activeStopIndex={activeStopIndex}
+                legProgress={legProgress}
+                isPlaying={isPlaying}
+                playbackSpeed={playbackSpeed}
+                isAudioEnabled={isAudioEnabled}
+                onTogglePlay={handleTogglePlay}
+                onSelectStop={handleSelectStop}
+                onPrevStop={handlePrevStop}
+                onNextStop={handleNextStop}
+                onReset={handleReset}
+                onChangeSpeed={setPlaybackSpeed}
+                onToggleAudio={handleToggleAudio}
+              />
+            )}
 
-        {activeTab === 'theater' && (
-          <TheaterVideoStudio
-            stops={SU_SHI_STOPS}
-            activeStopIndex={activeStopIndex}
-            legProgress={legProgress}
-            isPlaying={isPlaying}
-            playbackSpeed={playbackSpeed}
-            isAudioEnabled={isAudioEnabled}
-            onTogglePlay={handleTogglePlay}
-            onSelectStop={handleSelectStop}
-            onPrevStop={handlePrevStop}
-            onNextStop={handleNextStop}
-            onReset={handleReset}
-            onChangeSpeed={setPlaybackSpeed}
-            onToggleAudio={handleToggleAudio}
-          />
-        )}
+            {activeTab === 'chronicle' && (
+              <ChronicleHandscrollView
+                stops={SU_SHI_STOPS}
+                activeStopIndex={activeStopIndex}
+                selectedPhase={selectedPhase}
+                onSelectPhase={setSelectedPhase}
+                onJumpToMapStop={handleJumpToMapStop}
+              />
+            )}
 
-        {activeTab === 'chronicle' && (
-          <ChronicleHandscrollView
-            stops={SU_SHI_STOPS}
-            activeStopIndex={activeStopIndex}
-            selectedPhase={selectedPhase}
-            onSelectPhase={setSelectedPhase}
-            onJumpToMapStop={handleJumpToMapStop}
-          />
-        )}
+            {activeTab === 'poetry' && (
+              <PoetryCatalogView
+                stops={SU_SHI_STOPS}
+                onJumpToMapStop={handleJumpToMapStop}
+              />
+            )}
+          </main>
 
-        {activeTab === 'poetry' && (
-          <PoetryCatalogView
-            stops={SU_SHI_STOPS}
-            onJumpToMapStop={handleJumpToMapStop}
-          />
-        )}
-      </main>
-
-      {/* Quiet Archival Footer */}
-      <footer className="mt-8 px-6 py-4 bg-[#EFE8D8] border-t border-[#D6CBB8] text-xs text-[#57534E]">
-        <div className="max-w-[1440px] mx-auto flex flex-wrap items-center justify-between gap-4">
-          <span>
-            底图考据：《元丰九域志》《中国历史地图集（北宋时期）》《苏轼年谱》（孔凡礼撰）
-          </span>
-          <span>
-            “心似已灰之木，身如不系之舟。问汝平生功业，黄州惠州儋州。” —— 苏轼《自题金山画像》
-          </span>
-        </div>
-      </footer>
+          {/* Quiet Archival Footer on Reading & Archive Views */}
+          <footer className="mt-8 px-6 py-4 bg-[#EFE8D8] border-t border-[#D6CBB8] text-xs text-[#57534E]">
+            <div className="max-w-[1440px] mx-auto flex flex-wrap items-center justify-between gap-4">
+              <span>
+                底图考据：《元丰九域志》《中国历史地图集（北宋时期）》《苏轼年谱》（孔凡礼撰）
+              </span>
+              <span>
+                “心似已灰之木，身如不系之舟。问汝平生功业，黄州惠州儋州。” —— 苏轼《自题金山画像》
+              </span>
+            </div>
+          </footer>
+        </>
+      )}
     </div>
   );
 }

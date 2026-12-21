@@ -4,88 +4,6 @@ import {
   STOP_RELIEF_COORDS,
 } from '../data/reliefMapLayout';
 
-export interface MapBounds {
-  minLon: number;
-  maxLon: number;
-  minLat: number;
-  maxLat: number;
-  width: number;
-  height: number;
-}
-
-export const DEFAULT_SONG_MAP_BOUNDS: MapBounds = {
-  minLon: 98.5,
-  maxLon: 123.5,
-  minLat: 17.5,
-  maxLat: 41.8,
-  width: 1000,
-  height: 820,
-};
-
-/**
- * Converts geographic [longitude, latitude] into SVG [x, y] coordinates
- * using a cosine-corrected equirectangular projection centered at 30°N (Central China).
- */
-export function lonLatToSvg(
-  lon: number,
-  lat: number,
-  bounds: MapBounds = DEFAULT_SONG_MAP_BOUNDS
-): [number, number] {
-  const xRatio = (lon - bounds.minLon) / (bounds.maxLon - bounds.minLon);
-  const yRatio = (bounds.maxLat - lat) / (bounds.maxLat - bounds.minLat);
-
-  const x = Number((xRatio * bounds.width).toFixed(2));
-  const y = Number((yRatio * bounds.height).toFixed(2));
-  return [x, y];
-}
-
-/**
- * Converts a polyline of [lon, lat][] into an SVG path string (M x y L x y ...)
- */
-export function coordinatesToSvgPath(
-  coords: [number, number][],
-  bounds: MapBounds = DEFAULT_SONG_MAP_BOUNDS,
-  closed = false
-): string {
-  if (coords.length === 0) return '';
-  const parts = coords.map(([lon, lat], index) => {
-    const [x, y] = lonLatToSvg(lon, lat, bounds);
-    return `${index === 0 ? 'M' : 'L'} ${x} ${y}`;
-  });
-  if (closed) parts.push('Z');
-  return parts.join(' ');
-}
-
-/**
- * Converts a polyline of [lon, lat][] into a smooth Catmull-Rom / quadratic curve SVG path
- * for natural river and travel route rendering.
- */
-export function coordinatesToSmoothSvgPath(
-  coords: [number, number][],
-  bounds: MapBounds = DEFAULT_SONG_MAP_BOUNDS
-): string {
-  if (coords.length === 0) return '';
-  const pts = coords.map(([lon, lat]) => lonLatToSvg(lon, lat, bounds));
-  if (pts.length === 1) return `M ${pts[0][0]} ${pts[0][1]}`;
-  if (pts.length === 2) return `M ${pts[0][0]} ${pts[0][1]} L ${pts[1][0]} ${pts[1][1]}`;
-
-  let d = `M ${pts[0][0]} ${pts[0][1]}`;
-  for (let i = 0; i < pts.length - 1; i++) {
-    const p0 = pts[Math.max(0, i - 1)];
-    const p1 = pts[i];
-    const p2 = pts[i + 1];
-    const p3 = pts[Math.min(pts.length - 1, i + 2)];
-
-    const cp1x = Number((p1[0] + (p2[0] - p0[0]) / 6).toFixed(2));
-    const cp1y = Number((p1[1] + (p2[1] - p0[1]) / 6).toFixed(2));
-    const cp2x = Number((p2[0] - (p3[0] - p1[0]) / 6).toFixed(2));
-    const cp2y = Number((p2[1] - (p3[1] - p1[1]) / 6).toFixed(2));
-
-    d += ` C ${cp1x} ${cp1y}, ${cp2x} ${cp2y}, ${p2[0]} ${p2[1]}`;
-  }
-  return d;
-}
-
 /**
  * Computes great-circle distance in kilometers between two [lon, lat] points using Haversine formula,
  * multiplied by a realistic historical terrain winding factor (1.28x for Song Dynasty river/mountain routes).
@@ -191,47 +109,6 @@ export function calculateCumulativeDistance(
 }
 
 /**
- * Interpolates a [lon, lat] position along a multi-segment leg for smooth animation
- */
-export function interpolateAlongWaypoints(
-  waypoints: [number, number][],
-  t: number
-): [number, number] {
-  if (waypoints.length === 0) return [114.3, 34.8];
-  if (waypoints.length === 1 || t <= 0) return waypoints[0];
-  if (t >= 1) return waypoints[waypoints.length - 1];
-
-  // Calculate segment lengths in degree space for visual uniformity
-  const segLengths: number[] = [];
-  let totalLen = 0;
-  for (let i = 0; i < waypoints.length - 1; i++) {
-    const dx = waypoints[i + 1][0] - waypoints[i][0];
-    const dy = waypoints[i + 1][1] - waypoints[i][1];
-    const len = Math.hypot(dx, dy);
-    segLengths.push(len);
-    totalLen += len;
-  }
-
-  if (totalLen === 0) return waypoints[0];
-
-  const targetDist = t * totalLen;
-  let accumulated = 0;
-
-  for (let i = 0; i < segLengths.length; i++) {
-    const segLen = segLengths[i];
-    if (accumulated + segLen >= targetDist || i === segLengths.length - 1) {
-      const localT = segLen > 0 ? (targetDist - accumulated) / segLen : 0;
-      const lon = waypoints[i][0] + (waypoints[i + 1][0] - waypoints[i][0]) * localT;
-      const lat = waypoints[i][1] + (waypoints[i + 1][1] - waypoints[i][1]) * localT;
-      return [Number(lon.toFixed(4)), Number(lat.toFixed(4))];
-    }
-    accumulated += segLen;
-  }
-
-  return waypoints[waypoints.length - 1];
-}
-
-/**
  * Filters stops by life phase and search query
  */
 export function filterStops(
@@ -301,7 +178,7 @@ export function filterLiteraryWorks(
  * from the reference map:
  * - 'pre-utai': 乌台诗案前轨迹 (Stops 0..8, 1037–1079)
  * - 'huangzhou-yuanyou': 贬居黄州至调任兵部尚书期间轨迹 (Stops 9..14, 1080–1092)
- * - 'south-exile': 南下轨迹图 (Stops 15..19, 1093–1101)
+ * - 'south-exile': 南下轨迹 (Stops 15..19, 1093–1101)
  */
 export function getStopThreePeriodCategory(
   stopIndex: number
@@ -632,15 +509,69 @@ export function getTravelerStateOnReliefMap(
   return getPointAlongSvgPath(arc.d, Math.max(0, Math.min(1, legProgress)));
 }
 
-/**
- * Interpolates [x, y] on the 900x1200 relief map along the actual curved Bézier trajectory arc.
- */
-export function interpolateReliefCoord(
-  _coords: [number, number][],
-  activeStopIndex: number,
-  legProgress: number
-): [number, number] {
-  const { x, y } = getTravelerStateOnReliefMap(activeStopIndex, legProgress);
-  return [x, y];
+export interface MapPanClampOptions {
+  zoom: number;
+  containerWidth: number;
+  containerHeight: number;
+  viewBoxWidth: number;
+  viewBoxHeight: number;
+  contentWidth: number;
+  contentHeight: number;
 }
+
+/**
+ * Computes the visible SVG coordinate span and SVG-units-per-CSS-pixel ratio
+ * for an SVG rendered with preserveAspectRatio="xMidYMid meet".
+ */
+export function getVisibleSvgViewport(
+  containerWidth: number,
+  containerHeight: number,
+  viewBoxWidth: number,
+  viewBoxHeight: number
+): { visWidth: number; visHeight: number; unitsPerPx: number } {
+  const safeW = Math.max(1, containerWidth);
+  const safeH = Math.max(1, containerHeight);
+  const unitsPerPx = Math.max(viewBoxWidth / safeW, viewBoxHeight / safeH);
+  return {
+    visWidth: safeW * unitsPerPx,
+    visHeight: safeH * unitsPerPx,
+    unitsPerPx,
+  };
+}
+
+/**
+ * Clamps map pan offsets (in SVG user units) strictly to the zoomed bounds of the real
+ * relief basemap so dragging never exposes empty blank voids outside the map edges.
+ * - At zoom <= 1 (where the entire map fits in frame), pan is locked at (0, 0).
+ * - At zoom > 1, pan is allowed only up to the exact half-overflow of the zoomed relief map.
+ */
+export function clampMapPanForZoom(
+  pan: { x: number; y: number },
+  opts: MapPanClampOptions
+): { x: number; y: number; maxPanX: number; maxPanY: number } {
+  const safeZoom = Math.max(1, opts.zoom);
+  const { visWidth, visHeight } = getVisibleSvgViewport(
+    opts.containerWidth,
+    opts.containerHeight,
+    opts.viewBoxWidth,
+    opts.viewBoxHeight
+  );
+
+  const maxPanX =
+    safeZoom <= 1
+      ? 0
+      : Math.max(0, (opts.contentWidth * safeZoom - visWidth) / 2);
+  const maxPanY =
+    safeZoom <= 1
+      ? 0
+      : Math.max(0, (opts.contentHeight * safeZoom - visHeight) / 2);
+
+  return {
+    x: Number(Math.max(-maxPanX, Math.min(maxPanX, pan.x)).toFixed(2)),
+    y: Number(Math.max(-maxPanY, Math.min(maxPanY, pan.y)).toFixed(2)),
+    maxPanX: Number(maxPanX.toFixed(2)),
+    maxPanY: Number(maxPanY.toFixed(2)),
+  };
+}
+
 
